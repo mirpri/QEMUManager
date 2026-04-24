@@ -2,8 +2,6 @@ package com.mirpri.qemumanager;
 
 import javafx.application.Application;
 import javafx.application.Platform;
-import javafx.beans.property.SimpleStringProperty;
-import javafx.beans.property.StringProperty;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.Node;
@@ -11,9 +9,12 @@ import javafx.scene.Scene;
 import javafx.scene.control.*;
 import javafx.scene.image.Image;
 import javafx.scene.layout.*;
+import javafx.stage.DirectoryChooser;
 import javafx.stage.Stage;
 
 import java.io.*;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Properties;
@@ -35,12 +36,12 @@ public class Main extends Application {
     primaryStage.setTitle("QEMU Manager");
 
     try {
-        InputStream iconStream = getClass().getResourceAsStream("/icon.png");
-        if (iconStream != null) {
-            primaryStage.getIcons().add(new Image(iconStream));
-        }
+      InputStream iconStream = getClass().getResourceAsStream("/icon.png");
+      if (iconStream != null) {
+        primaryStage.getIcons().add(new Image(iconStream));
+      }
     } catch (Exception e) {
-        System.err.println("Could not load application icon: " + e.getMessage());
+      System.err.println("Could not load application icon: " + e.getMessage());
     }
 
     BorderPane root = new BorderPane();
@@ -49,17 +50,21 @@ public class Main extends Application {
     HBox topBar = new HBox(10);
     topBar.setPadding(new Insets(15));
     topBar.setAlignment(Pos.CENTER_LEFT);
-    Label title = new Label("QEMU Presets");
+    Label title = new Label("QEMU Manager");
     title.setStyle("-fx-font-size: 20px; -fx-font-weight: bold;");
 
     Region spacer = new Region();
     HBox.setHgrow(spacer, Priority.ALWAYS);
 
-    Button createButton = new Button("Create New Preset");
+    Button createInstanceBtn = new Button("New Instance");
+    createInstanceBtn.setStyle("-fx-font-weight: bold; -fx-base: #2196f3; -fx-text-fill: white;");
+    createInstanceBtn.setOnAction(e -> showCreateInstanceDialog());
+
+    Button createButton = new Button("New Preset");
     createButton.setStyle("-fx-font-weight: bold; -fx-base: #4caf50; -fx-text-fill: white;");
     createButton.setOnAction(e -> showEditDialog(null));
 
-    topBar.getChildren().addAll(title, spacer, createButton);
+    topBar.getChildren().addAll(title, spacer, createInstanceBtn, createButton);
     root.setTop(topBar);
 
     // Center: List of cards
@@ -91,7 +96,7 @@ public class Main extends Application {
     }
 
     if (presetNames.isEmpty()) {
-      Label emptyLabel = new Label("No presets found. Click 'Create New Preset' to get started.");
+      Label emptyLabel = new Label("No presets found. Click 'New Instance' or 'New Preset' to get started.");
       emptyLabel.setStyle("-fx-text-fill: #888; -fx-font-style: italic;");
       cardsContainer.getChildren().add(emptyLabel);
     } else {
@@ -164,9 +169,19 @@ public class Main extends Application {
     editBtn.setOnAction(e -> showEditDialog(name));
 
     deleteBtn.setOnAction(e -> {
-      Alert confirm = new Alert(Alert.AlertType.CONFIRMATION, "Are you sure you want to delete preset '" + name + "'?");
+      Alert confirm = new Alert(Alert.AlertType.CONFIRMATION);
+      confirm.setTitle("Confirm Deletion");
+      confirm.setHeaderText(null);
+      VBox content = new VBox(10);
+      content.getChildren().add(new Label("Are you sure you want to delete preset '" + name + "'?"));
+      CheckBox deleteDiskCheckBox = new CheckBox("Also delete virtual disk (irreversible)");
+      content.getChildren().add(deleteDiskCheckBox);
+      confirm.getDialogPane().setContent(content);
       confirm.showAndWait().ifPresent(response -> {
         if (response == ButtonType.OK) {
+          if (deleteDiskCheckBox.isSelected()) {
+            deleteDiskImage(props.getProperty(name + ".disk"));
+          }
           deletePreset(name);
           refreshCards();
         }
@@ -178,6 +193,133 @@ public class Main extends Application {
     card.getChildren().addAll(info, spacer, buttons);
 
     return card;
+  }
+
+  private void showCreateInstanceDialog() {
+    Dialog<ButtonType> dialog = new Dialog<>();
+    dialog.setTitle("Create New Instance");
+    dialog.setHeaderText("Create a new virtual machine and a virtual hard disk.");
+
+    GridPane grid = new GridPane();
+    grid.setHgap(10);
+    grid.setVgap(10);
+    grid.setPadding(new Insets(20));
+
+    TextField nameField = new TextField();
+    nameField.setPromptText("ubuntu_vm");
+
+    TextField execField = new TextField("qemu-system-x86_64");
+    TextField memField = new TextField("4G");
+    TextField cpuField = new TextField("2");
+
+    TextField diskPathField = new TextField();
+    diskPathField.setPromptText("path/to/disk.qcow2");
+    Button browseDiskBtn = new Button("Browse");
+
+    TextField diskSizeField = new TextField("20G");
+
+    TextField isoPathField = new TextField();
+    isoPathField.setPromptText("path/to/image.iso");
+    Button browseIsoBtn = new Button("Browse");
+
+    browseDiskBtn.setOnAction(e -> {
+      DirectoryChooser directoryChooser = new DirectoryChooser();
+      directoryChooser.setTitle("Select New Disk Location");
+      File file = directoryChooser.showDialog(dialog.getOwner());
+      if (file != null) {
+        if (!nameField.getText().isEmpty()) {
+          diskPathField
+              .setText(file.getAbsolutePath() + "/" + nameField.getText().trim().replaceAll("\\s+", "_") + ".qcow2");
+        } else {
+          diskPathField.setText(file.getAbsolutePath() + "/disk.qcow2");
+        }
+      }
+    });
+
+    browseIsoBtn.setOnAction(e -> {
+      javafx.stage.FileChooser fileChooser = new javafx.stage.FileChooser();
+      fileChooser.setTitle("Select ISO Image");
+      fileChooser.getExtensionFilters().add(new javafx.stage.FileChooser.ExtensionFilter("ISO Images", "*.iso"));
+      File file = fileChooser.showOpenDialog(dialog.getOwner());
+      if (file != null) {
+        isoPathField.setText(file.getAbsolutePath());
+      }
+    });
+
+    grid.add(new Label("Name:"), 0, 0);
+    grid.add(nameField, 1, 0, 2, 1);
+    grid.add(new Label("QEMU Executable:"), 0, 1);
+    grid.add(execField, 1, 1, 2, 1);
+    grid.add(new Label("Memory:"), 0, 2);
+    grid.add(memField, 1, 2, 2, 1);
+    grid.add(new Label("CPU Cores:"), 0, 3);
+    grid.add(cpuField, 1, 3, 2, 1);
+    grid.add(new Label("New Disk Path:"), 0, 4);
+    grid.add(diskPathField, 1, 4);
+    grid.add(browseDiskBtn, 2, 4);
+    grid.add(new Label("Disk Size:"), 0, 5);
+    grid.add(diskSizeField, 1, 5, 2, 1);
+    grid.add(new Label("ISO Image (Install):"), 0, 6);
+    grid.add(isoPathField, 1, 6);
+    grid.add(browseIsoBtn, 2, 6);
+
+    dialog.getDialogPane().setContent(grid);
+    dialog.getDialogPane().getButtonTypes().addAll(ButtonType.OK, ButtonType.CANCEL);
+
+    Node okButton = dialog.getDialogPane().lookupButton(ButtonType.OK);
+    okButton.setDisable(true);
+
+    javafx.beans.value.ChangeListener<String> validator = (obs, oldVal, newVal) -> {
+      boolean disable = nameField.getText().trim().isEmpty() ||
+          nameField.getText().contains(".") ||
+          diskPathField.getText().trim().isEmpty() ||
+          diskSizeField.getText().trim().isEmpty();
+      okButton.setDisable(disable);
+    };
+
+    nameField.textProperty().addListener(validator);
+    diskPathField.textProperty().addListener(validator);
+    diskSizeField.textProperty().addListener(validator);
+
+    dialog.setResultConverter(dialogButton -> {
+      if (dialogButton == ButtonType.OK) {
+        String name = nameField.getText().trim();
+        String exec = execField.getText().trim();
+        String mem = memField.getText().trim();
+        String cpu = cpuField.getText().trim();
+        String diskPath = diskPathField.getText().trim();
+        String diskSize = diskSizeField.getText().trim();
+        String isoPath = isoPathField.getText().trim();
+
+        try {
+          ProcessBuilder pb = new ProcessBuilder("qemu-img", "create", "-f", "qcow2", diskPath, diskSize);
+          pb.redirectErrorStream(true);
+          Process p = pb.start();
+          p.waitFor();
+          if (p.exitValue() != 0) {
+            Platform.runLater(() -> {
+              Alert alert = new Alert(Alert.AlertType.ERROR,
+                  "Failed to create virtual hard disk. Check if qemu-img is in your PATH.");
+              alert.showAndWait();
+            });
+            return null;
+          }
+        } catch (Exception e) {
+          e.printStackTrace();
+          Platform.runLater(() -> {
+            Alert alert = new Alert(Alert.AlertType.ERROR, "Error creating virtual hard disk: " + e.getMessage());
+            alert.showAndWait();
+          });
+          return null;
+        }
+
+        savePresetValues(name, exec, mem, cpu, diskPath, "", true, "", isoPath);
+      }
+      return null;
+    });
+
+    dialog.showAndWait();
+    refreshCards();
   }
 
   private void showEditDialog(String presetName) {
@@ -195,24 +337,95 @@ public class Main extends Application {
     if (presetName != null) {
       nameField.setText(presetName);
     } else {
-      nameField.setPromptText("e.g., debian_vm");
+      nameField.setPromptText("debian_vm");
     }
 
     TextField execField = new TextField();
     execField.setText("qemu-system-x86_64");
-    execField.setPromptText("e.g., qemu-system-x86_64");
-    TextField memField = new TextField();
-    memField.setPromptText("e.g., 4G");
-    TextField cpuField = new TextField();
-    cpuField.setPromptText("e.g., 2");
+    execField.setPromptText("qemu-system-x86_64");
+    TextField memField = new TextField("4G");
+    memField.setPromptText("4G");
+    TextField cpuField = new TextField("2");
+    cpuField.setPromptText("2");
+
     TextField diskField = new TextField();
-    diskField.setPromptText("e.g., /path/to/image.qcow2");
+    diskField.setPromptText("/path/to/image.qcow2");
+    Button browseDiskBtn = new Button("Browse");
+    browseDiskBtn.setOnAction(e -> {
+      javafx.stage.FileChooser fileChooser = new javafx.stage.FileChooser();
+      fileChooser.setTitle("Select Disk Image");
+      fileChooser.getExtensionFilters()
+          .add(new javafx.stage.FileChooser.ExtensionFilter("Disk Images", "*.qcow2", "*.img", "*.*"));
+      File file = fileChooser.showOpenDialog(dialog.getOwner());
+      if (file != null)
+        diskField.setText(file.getAbsolutePath());
+    });
+
+    Button resizeDiskBtn = new Button("Resize");
+    resizeDiskBtn.setOnAction(e -> {
+      String diskPath = diskField.getText().trim();
+      if (diskPath.isEmpty() || !new File(diskPath).exists()) {
+        Alert alert = new Alert(Alert.AlertType.WARNING, "Please select a valid existing disk image first.");
+        alert.showAndWait();
+        return;
+      }
+
+      TextInputDialog sizeDialog = new TextInputDialog("");
+      sizeDialog.setTitle("Resize Disk");
+      sizeDialog.setGraphic(null);
+      sizeDialog.setHeaderText("Enter new size or amount to add (e.g. +10G, 50G):");
+      sizeDialog.setContentText("Size:");
+
+      sizeDialog.showAndWait().ifPresent(size -> {
+        if (size.trim().isEmpty())
+          return;
+        try {
+          ProcessBuilder pb = new ProcessBuilder("qemu-img", "resize", diskPath, size.trim());
+          pb.redirectErrorStream(true);
+          Process p = pb.start();
+
+          BufferedReader reader = new BufferedReader(new InputStreamReader(p.getInputStream()));
+          StringBuilder output = new StringBuilder();
+          String line;
+          while ((line = reader.readLine()) != null) {
+            output.append(line).append("\n");
+          }
+          p.waitFor();
+
+          if (p.exitValue() == 0) {
+            Alert alert = new Alert(Alert.AlertType.INFORMATION,
+                "Disk resized successfully!\n" + output.toString().trim());
+            alert.showAndWait();
+          } else {
+            Alert alert = new Alert(Alert.AlertType.ERROR, "Failed to resize disk:\n" + output.toString().trim());
+            alert.showAndWait();
+          }
+        } catch (Exception ex) {
+          ex.printStackTrace();
+          Alert alert = new Alert(Alert.AlertType.ERROR, "Error resizing disk: " + ex.getMessage());
+          alert.showAndWait();
+        }
+      });
+    });
+
+    TextField cdromField = new TextField();
+    cdromField.setPromptText("/path/to/os.iso, empty for none");
+    Button browseCdromBtn = new Button("Browse");
+    browseCdromBtn.setOnAction(e -> {
+      javafx.stage.FileChooser fileChooser = new javafx.stage.FileChooser();
+      fileChooser.setTitle("Select CD-ROM ISO");
+      fileChooser.getExtensionFilters().add(new javafx.stage.FileChooser.ExtensionFilter("ISO Images", "*.iso", "*.*"));
+      File file = fileChooser.showOpenDialog(dialog.getOwner());
+      if (file != null)
+        cdromField.setText(file.getAbsolutePath());
+    });
+
     TextField sshField = new TextField();
-    sshField.setPromptText("e.g., 2222, empty for none");
+    sshField.setPromptText("2222, empty for none");
     CheckBox graphicsBox = new CheckBox("Enable GUI");
     graphicsBox.setSelected(true);
     TextField argsField = new TextField();
-    argsField.setPromptText("e.g., -cdrom os.iso");
+    argsField.setPromptText("-device e1000");
 
     if (presetName != null) {
       Properties props = loadAllProperties();
@@ -220,27 +433,36 @@ public class Main extends Application {
       memField.setText(props.getProperty(presetName + ".memory", ""));
       cpuField.setText(props.getProperty(presetName + ".cpu", ""));
       diskField.setText(props.getProperty(presetName + ".disk", ""));
+      cdromField.setText(props.getProperty(presetName + ".cdrom", ""));
       sshField.setText(props.getProperty(presetName + ".ssh", ""));
       graphicsBox.setSelected(Boolean.parseBoolean(props.getProperty(presetName + ".graphics", "true")));
       argsField.setText(props.getProperty(presetName + ".args", ""));
     }
 
     grid.add(new Label("Name:"), 0, 0);
-    grid.add(nameField, 1, 0);
+    grid.add(nameField, 1, 0, 3, 1);
     grid.add(new Label("Executable:"), 0, 1);
-    grid.add(execField, 1, 1);
+    grid.add(execField, 1, 1, 3, 1);
     grid.add(new Label("Memory:"), 0, 2);
-    grid.add(memField, 1, 2);
+    grid.add(memField, 1, 2, 3, 1);
     grid.add(new Label("CPU Cores:"), 0, 3);
-    grid.add(cpuField, 1, 3);
+    grid.add(cpuField, 1, 3, 3, 1);
+
     grid.add(new Label("Disk Image:"), 0, 4);
     grid.add(diskField, 1, 4);
-    grid.add(new Label("SSH Port:"), 0, 5);
-    grid.add(sshField, 1, 5);
-    grid.add(new Label("Graphics:"), 0, 6);
-    grid.add(graphicsBox, 1, 6);
-    grid.add(new Label("Additional Args:"), 0, 7);
-    grid.add(argsField, 1, 7);
+    grid.add(resizeDiskBtn, 2, 4);
+    grid.add(browseDiskBtn, 3, 4);
+
+    grid.add(new Label("CD-ROM (ISO):"), 0, 5);
+    grid.add(cdromField, 1, 5, 2, 1);
+    grid.add(browseCdromBtn, 3, 5);
+
+    grid.add(new Label("SSH Port:"), 0, 6);
+    grid.add(sshField, 1, 6, 3, 1);
+    grid.add(new Label("Graphics:"), 0, 7);
+    grid.add(graphicsBox, 1, 7, 3, 1);
+    grid.add(new Label("Additional Args:"), 0, 8);
+    grid.add(argsField, 1, 8, 3, 1);
 
     dialog.getDialogPane().setContent(grid);
     dialog.getDialogPane().getButtonTypes().addAll(ButtonType.OK, ButtonType.CANCEL);
@@ -260,8 +482,8 @@ public class Main extends Application {
             deletePreset(presetName);
           }
           savePresetValues(newName, execField.getText().trim(), memField.getText().trim(), cpuField.getText().trim(),
-              diskField.getText().trim(),
-              sshField.getText().trim(), graphicsBox.isSelected(), argsField.getText().trim());
+              diskField.getText().trim(), sshField.getText().trim(), graphicsBox.isSelected(),
+              argsField.getText().trim(), cdromField.getText().trim());
         }
       }
       return null;
@@ -272,7 +494,7 @@ public class Main extends Application {
   }
 
   private void savePresetValues(String name, String exec, String mem, String cpu, String disk, String ssh,
-      boolean graphics, String args) {
+      boolean graphics, String args, String cdrom) {
     Properties properties = loadAllProperties();
     properties.setProperty(name + ".exec", exec);
     properties.setProperty(name + ".memory", mem);
@@ -281,6 +503,7 @@ public class Main extends Application {
     properties.setProperty(name + ".ssh", ssh);
     properties.setProperty(name + ".graphics", String.valueOf(graphics));
     properties.setProperty(name + ".args", args);
+    properties.setProperty(name + ".cdrom", cdrom);
     saveAllProperties(properties);
   }
 
@@ -290,6 +513,7 @@ public class Main extends Application {
     properties.remove(name + ".memory");
     properties.remove(name + ".cpu");
     properties.remove(name + ".disk");
+    properties.remove(name + ".cdrom");
     properties.remove(name + ".ssh");
     properties.remove(name + ".graphics");
     properties.remove(name + ".args");
@@ -324,30 +548,47 @@ public class Main extends Application {
     String memory = props.getProperty(name + ".memory", "");
     String cpu = props.getProperty(name + ".cpu", "");
     String diskImage = props.getProperty(name + ".disk", "");
+    String cdromImage = props.getProperty(name + ".cdrom", "");
     String sshPort = props.getProperty(name + ".ssh", "");
     boolean useGraphics = Boolean.parseBoolean(props.getProperty(name + ".graphics", "true"));
     String additionalArgs = props.getProperty(name + ".args", "");
 
-    StringBuilder commandBuilder = new StringBuilder(exec);
+    java.util.List<String> commandList = new java.util.ArrayList<>();
+    commandList.add(exec);
 
-    if (!memory.isEmpty())
-      commandBuilder.append(" -m ").append(memory);
-    if (!cpu.isEmpty())
-      commandBuilder.append(" -smp ").append(cpu);
-    if (!diskImage.isEmpty())
-      commandBuilder.append(" -hda ").append(diskImage);
-    if (!sshPort.isEmpty())
-      commandBuilder.append(" -nic user,hostfwd=tcp::").append(sshPort).append("-:22");
-    if (!useGraphics)
-      commandBuilder.append(" -nographic");
-    if (!additionalArgs.isEmpty())
-      commandBuilder.append(" ").append(additionalArgs);
+    if (!memory.isEmpty()) {
+      commandList.add("-m");
+      commandList.add(memory);
+    }
+    if (!cpu.isEmpty()) {
+      commandList.add("-smp");
+      commandList.add(cpu);
+    }
+    if (!diskImage.isEmpty()) {
+      commandList.add("-hda");
+      commandList.add(diskImage);
+    }
+    if (!cdromImage.isEmpty()) {
+      commandList.add("-cdrom");
+      commandList.add(cdromImage);
+      commandList.add("-boot");
+      commandList.add("d");
+    }
+    if (!sshPort.isEmpty()) {
+      commandList.add("-nic");
+      commandList.add("user,hostfwd=tcp::" + sshPort + "-:22");
+    }
+    if (!useGraphics) {
+      commandList.add("-nographic");
+    }
+    if (!additionalArgs.isEmpty()) {
+      commandList.addAll(java.util.Arrays.asList(additionalArgs.split(" ")));
+    }
 
-    String command = commandBuilder.toString();
-    System.out.println("Starting QEMU for " + name + " with command: " + command);
+    System.out.println("Starting QEMU for " + name + " with command: " + String.join(" ", commandList));
 
     try {
-      ProcessBuilder processBuilder = new ProcessBuilder(command.split(" "));
+      ProcessBuilder processBuilder = new ProcessBuilder(commandList);
       processBuilder.redirectErrorStream(true);
       Process p = processBuilder.start();
       activeProcesses.put(name, p);
@@ -398,5 +639,15 @@ public class Main extends Application {
       }
     }
     super.stop();
+  }
+
+  private void deleteDiskImage(String path) {
+    if (path != null && !path.isEmpty()) {
+      try {
+        Files.deleteIfExists(Path.of(path));
+      } catch (IOException e) {
+        System.err.println("Failed to delete disk image: " + e.getMessage());
+      }
+    }
   }
 }
