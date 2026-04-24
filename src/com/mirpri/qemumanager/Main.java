@@ -9,6 +9,7 @@ import javafx.geometry.Pos;
 import javafx.scene.Node;
 import javafx.scene.Scene;
 import javafx.scene.control.*;
+import javafx.scene.image.Image;
 import javafx.scene.layout.*;
 import javafx.stage.Stage;
 
@@ -32,6 +33,15 @@ public class Main extends Application {
   @Override
   public void start(Stage primaryStage) {
     primaryStage.setTitle("QEMU Manager");
+
+    try {
+        InputStream iconStream = getClass().getResourceAsStream("/icon.png");
+        if (iconStream != null) {
+            primaryStage.getIcons().add(new Image(iconStream));
+        }
+    } catch (Exception e) {
+        System.err.println("Could not load application icon: " + e.getMessage());
+    }
 
     BorderPane root = new BorderPane();
 

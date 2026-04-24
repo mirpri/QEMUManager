@@ -1,0 +1,8 @@
+<component name="ArtifactManager">
+  <artifact type="jar" name="QEMUManager:jar">
+    <output-path>$PROJECT_DIR$/out/artifacts/QEMUManager_jar</output-path>
+    <root id="archive" name="QEMUManager.jar">
+      <element id="module-output" name="QEMUManager" />
+    </root>
+  </artifact>
+</component>
