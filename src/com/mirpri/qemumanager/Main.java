@@ -1,29 +1,29 @@
 package com.mirpri.qemumanager;
 
 import javafx.application.Application;
+import javafx.application.Platform;
 import javafx.beans.property.SimpleStringProperty;
 import javafx.beans.property.StringProperty;
+import javafx.geometry.Insets;
 import javafx.geometry.Pos;
+import javafx.scene.Node;
 import javafx.scene.Scene;
 import javafx.scene.control.*;
 import javafx.scene.layout.*;
 import javafx.stage.Stage;
 
 import java.io.*;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Properties;
+import java.util.Set;
+import java.util.TreeSet;
 
 public class Main extends Application {
 
-  private TextField memoryField;
-  private TextField cpuField;
-  private TextField diskImageField;
-  private TextField additionalArgsField;
-  private TextField sshPortField;
-  private CheckBox graphicsCheckBox;
-  private Button startButton;
-  private Button stopButton;
-  private ComboBox<String> presetsComboBox;
-  private StringProperty qemuExecutable = new SimpleStringProperty("qemu-system-x86_64"); // Path to qemu binary
+  // Global executable path removed in favor of per-preset
+  private Map<String, Process> activeProcesses = new HashMap<>();
+  private VBox cardsContainer;
 
   public static void main(String[] args) {
     launch(args);
@@ -33,169 +33,260 @@ public class Main extends Application {
   public void start(Stage primaryStage) {
     primaryStage.setTitle("QEMU Manager");
 
-    // Setup UI components
-    memoryField = new TextField();
-    memoryField.setPromptText("Memory (e.g., 4G)");
+    BorderPane root = new BorderPane();
 
-    cpuField = new TextField();
-    cpuField.setPromptText("CPU Cores (e.g., 2)");
+    // Top: Title and Create button
+    HBox topBar = new HBox(10);
+    topBar.setPadding(new Insets(15));
+    topBar.setAlignment(Pos.CENTER_LEFT);
+    Label title = new Label("QEMU Presets");
+    title.setStyle("-fx-font-size: 20px; -fx-font-weight: bold;");
 
-    diskImageField = new TextField();
-    diskImageField.setPromptText("Disk Image (e.g., /path/to/image.qcow2)");
+    Region spacer = new Region();
+    HBox.setHgrow(spacer, Priority.ALWAYS);
 
-    additionalArgsField = new TextField();
-    additionalArgsField.setPromptText("Additional Args");
+    Button createButton = new Button("Create New Preset");
+    createButton.setStyle("-fx-font-weight: bold; -fx-base: #4caf50; -fx-text-fill: white;");
+    createButton.setOnAction(e -> showEditDialog(null));
 
-    startButton = new Button("Start VM");
-    stopButton = new Button("Stop VM");
+    topBar.getChildren().addAll(title, spacer, createButton);
+    root.setTop(topBar);
 
-    // Presets ComboBox
-    presetsComboBox = new ComboBox<>();
-    loadPresets();
-    presetsComboBox.setOnAction(event -> loadPreset());
+    // Center: List of cards
+    cardsContainer = new VBox(10);
+    cardsContainer.setPadding(new Insets(15));
+    cardsContainer.setStyle("-fx-background-color: #f4f4f4;");
 
-    // Layout
-    GridPane root = new GridPane();
-    root.setAlignment(Pos.CENTER);
-    root.setHgap(10);
-    root.setVgap(10);
-    root.setPadding(new javafx.geometry.Insets(20));
+    ScrollPane scrollPane = new ScrollPane(cardsContainer);
+    scrollPane.setFitToWidth(true);
+    scrollPane.setStyle("-fx-background-color: transparent;");
+    root.setCenter(scrollPane);
 
-    sshPortField = new TextField();
-    sshPortField.setPromptText("Host Port (e.g., 2222)");
+    refreshCards();
 
-    graphicsCheckBox = new CheckBox("Enable GUI");
-    graphicsCheckBox.setSelected(true);
-
-    Button savePresetButton = new Button("Save Preset");
-    savePresetButton.setOnAction(e -> {
-      TextInputDialog dialog = new TextInputDialog("new_preset");
-      dialog.setTitle("Save Preset");
-      dialog.setHeaderText("Enter a name for the new preset:");
-      dialog.setContentText("Name:");
-      dialog.showAndWait().ifPresent(this::savePreset);
-    });
-
-    root.add(new Label("Memory:"), 0, 0);
-    root.add(memoryField, 1, 0);
-    root.add(new Label("CPU Cores:"), 0, 1);
-    root.add(cpuField, 1, 1);
-    root.add(new Label("Disk Image:"), 0, 2);
-    root.add(diskImageField, 1, 2);
-    root.add(new Label("SSH Port:"), 0, 3);
-    root.add(sshPortField, 1, 3);
-    root.add(new Label("Graphics:"), 0, 4);
-    root.add(graphicsCheckBox, 1, 4);
-    root.add(new Label("Additional Args:"), 0, 5);
-    root.add(additionalArgsField, 1, 5);
-    
-    root.add(new Label("Saved Presets:"), 0, 6);
-    HBox presetsBox = new HBox(10, presetsComboBox, savePresetButton);
-    root.add(presetsBox, 1, 6);
-
-    HBox buttonsBox = new HBox(10, startButton, stopButton);
-    buttonsBox.setAlignment(Pos.CENTER);
-    root.add(buttonsBox, 0, 7, 2, 1);
-
-    startButton.setOnAction(event -> startQemu());
-    stopButton.setOnAction(event -> stopQemu());
-
-    // Scene setup
-    Scene scene = new Scene(root, 450, 400);
+    Scene scene = new Scene(root, 650, 500);
     primaryStage.setScene(scene);
     primaryStage.show();
   }
 
-  private void startQemu() {
-    String memory = memoryField.getText();
-    String cpu = cpuField.getText();
-    String diskImage = diskImageField.getText();
-    String sshPort = sshPortField.getText();
-    boolean useGraphics = graphicsCheckBox.isSelected();
-    String additionalArgs = additionalArgsField.getText();
-
-    // Build the command
-    StringBuilder commandBuilder = new StringBuilder(qemuExecutable.get());
-
-    if (memory != null && !memory.trim().isEmpty()) {
-      commandBuilder.append(" -m ").append(memory.trim());
-    }
-    if (cpu != null && !cpu.trim().isEmpty()) {
-      commandBuilder.append(" -smp ").append(cpu.trim());
-    }
-    if (diskImage != null && !diskImage.trim().isEmpty()) {
-      commandBuilder.append(" -hda ").append(diskImage.trim());
-    }
-    if (sshPort != null && !sshPort.trim().isEmpty()) {
-      commandBuilder.append(" -nic user,hostfwd=tcp::").append(sshPort.trim()).append("-:22");
-    }
-    if (!useGraphics) {
-      commandBuilder.append(" -nographic");
-    }
-    if (additionalArgs != null && !additionalArgs.trim().isEmpty()) {
-      commandBuilder.append(" ").append(additionalArgs.trim());
+  private void refreshCards() {
+    cardsContainer.getChildren().clear();
+    Properties properties = loadAllProperties();
+    Set<String> presetNames = new TreeSet<>();
+    for (String key : properties.stringPropertyNames()) {
+      int dotIndex = key.indexOf('.');
+      if (dotIndex != -1) {
+        presetNames.add(key.substring(0, dotIndex));
+      }
     }
 
-    String command = commandBuilder.toString();
-    System.out.println("Starting QEMU with command: " + command);
-
-    // Run the QEMU command
-    try {
-      ProcessBuilder processBuilder = new ProcessBuilder(command.split(" "));
-      processBuilder.start();
-    } catch (IOException e) {
-      e.printStackTrace();
+    if (presetNames.isEmpty()) {
+      Label emptyLabel = new Label("No presets found. Click 'Create New Preset' to get started.");
+      emptyLabel.setStyle("-fx-text-fill: #888; -fx-font-style: italic;");
+      cardsContainer.getChildren().add(emptyLabel);
+    } else {
+      for (String name : presetNames) {
+        cardsContainer.getChildren().add(createPresetCard(name, properties));
+      }
     }
   }
 
-  private void stopQemu() {
-    // Implement stopping QEMU logic, for simplicity, we'll just print a message
-    System.out.println("Stopping QEMU (not implemented in this example).");
+  private Node createPresetCard(String name, Properties props) {
+    HBox card = new HBox(15);
+    card.setStyle(
+        "-fx-background-color: white; -fx-border-color: #ddd; -fx-border-radius: 5; -fx-background-radius: 5; -fx-padding: 15; -fx-effect: dropshadow(three-pass-box, rgba(0,0,0,0.1), 5, 0, 0, 2);");
+    card.setAlignment(Pos.CENTER_LEFT);
 
-    // Here, you would need to send a shutdown signal to QEMU.
-  }
+    VBox info = new VBox(8);
+    Label nameLabel = new Label(name);
+    nameLabel.setStyle("-fx-font-size: 16px; -fx-font-weight: bold;");
 
-  private void loadPresets() {
-    // Load saved presets from a properties file
-    File presetsFile = new File("qemu_presets.properties");
-    if (presetsFile.exists()) {
-      try (FileInputStream input = new FileInputStream(presetsFile)) {
-        Properties properties = new Properties();
-        properties.load(input);
-        java.util.Set<String> presetNames = new java.util.HashSet<>();
-        for (String key : properties.stringPropertyNames()) {
-          int dotIndex = key.indexOf('.');
-          if (dotIndex != -1) {
-            presetNames.add(key.substring(0, dotIndex));
-          }
+    String mem = props.getProperty(name + ".memory", "N/A");
+    if (mem.isEmpty())
+      mem = "N/A";
+    String cpu = props.getProperty(name + ".cpu", "N/A");
+    if (cpu.isEmpty())
+      cpu = "N/A";
+    String disk = props.getProperty(name + ".disk", "N/A");
+    if (disk.isEmpty())
+      disk = "N/A";
+
+    String exec = props.getProperty(name + ".exec", "qemu-system-x86_64");
+    Label detailsLabel = new Label(String.format("%s  |  RAM: %s  |  CPU: %s  |  Disk: %s", exec, mem, cpu, disk));
+    detailsLabel.setStyle("-fx-text-fill: #666; -fx-font-size: 12px;");
+    info.getChildren().addAll(nameLabel, detailsLabel);
+
+    Region spacer = new Region();
+    HBox.setHgrow(spacer, Priority.ALWAYS);
+
+    Button runBtn = new Button("Run");
+    runBtn.setStyle("-fx-base: #2196f3; -fx-text-fill: white; -fx-font-weight: bold;");
+    runBtn.setMinWidth(Region.USE_PREF_SIZE);
+
+    Button editBtn = new Button("Edit");
+    editBtn.setMinWidth(Region.USE_PREF_SIZE);
+
+    Button stopBtn = new Button("Stop");
+    stopBtn.setStyle("-fx-base: #f44336; -fx-text-fill: white;");
+    stopBtn.setMinWidth(Region.USE_PREF_SIZE);
+
+    Button deleteBtn = new Button("Delete");
+    deleteBtn.setMinWidth(Region.USE_PREF_SIZE);
+
+    Process p = activeProcesses.get(name);
+    boolean isRunning = p != null && p.isAlive();
+
+    runBtn.setDisable(isRunning);
+    stopBtn.setDisable(!isRunning);
+    editBtn.setDisable(isRunning); // Prevent edit while running
+    deleteBtn.setDisable(isRunning);
+
+    runBtn.setOnAction(e -> {
+      startQemu(name, props);
+      refreshCards();
+    });
+
+    stopBtn.setOnAction(e -> {
+      stopQemu(name);
+      refreshCards();
+    });
+
+    editBtn.setOnAction(e -> showEditDialog(name));
+
+    deleteBtn.setOnAction(e -> {
+      Alert confirm = new Alert(Alert.AlertType.CONFIRMATION, "Are you sure you want to delete preset '" + name + "'?");
+      confirm.showAndWait().ifPresent(response -> {
+        if (response == ButtonType.OK) {
+          deletePreset(name);
+          refreshCards();
         }
-        presetsComboBox.getItems().addAll(presetNames);
-      } catch (IOException e) {
-        e.printStackTrace();
-      }
-    }
+      });
+    });
+
+    HBox buttons = new HBox(8, runBtn, stopBtn, editBtn, deleteBtn);
+    buttons.setAlignment(Pos.CENTER);
+    card.getChildren().addAll(info, spacer, buttons);
+
+    return card;
   }
 
-  private void loadPreset() {
-    // Load the preset into the fields
-    String selectedPreset = presetsComboBox.getValue();
-    if (selectedPreset != null) {
-      try (FileInputStream input = new FileInputStream("qemu_presets.properties")) {
-        Properties properties = new Properties();
-        properties.load(input);
-        memoryField.setText(properties.getProperty(selectedPreset + ".memory", ""));
-        cpuField.setText(properties.getProperty(selectedPreset + ".cpu", ""));
-        diskImageField.setText(properties.getProperty(selectedPreset + ".disk", ""));
-        sshPortField.setText(properties.getProperty(selectedPreset + ".ssh", ""));
-        graphicsCheckBox.setSelected(Boolean.parseBoolean(properties.getProperty(selectedPreset + ".graphics", "true")));
-        additionalArgsField.setText(properties.getProperty(selectedPreset + ".args", ""));
-      } catch (IOException e) {
-        e.printStackTrace();
-      }
+  private void showEditDialog(String presetName) {
+    Dialog<ButtonType> dialog = new Dialog<>();
+    dialog.setTitle(presetName == null ? "Create Preset" : "Edit Preset: " + presetName);
+    dialog.setHeaderText(
+        presetName == null ? "Enter details for the new QEMU preset." : "Modify details for " + presetName + ".");
+
+    GridPane grid = new GridPane();
+    grid.setHgap(10);
+    grid.setVgap(10);
+    grid.setPadding(new Insets(20));
+
+    TextField nameField = new TextField();
+    if (presetName != null) {
+      nameField.setText(presetName);
+    } else {
+      nameField.setPromptText("e.g., debian_vm");
     }
+
+    TextField execField = new TextField();
+    execField.setText("qemu-system-x86_64");
+    execField.setPromptText("e.g., qemu-system-x86_64");
+    TextField memField = new TextField();
+    memField.setPromptText("e.g., 4G");
+    TextField cpuField = new TextField();
+    cpuField.setPromptText("e.g., 2");
+    TextField diskField = new TextField();
+    diskField.setPromptText("e.g., /path/to/image.qcow2");
+    TextField sshField = new TextField();
+    sshField.setPromptText("e.g., 2222, empty for none");
+    CheckBox graphicsBox = new CheckBox("Enable GUI");
+    graphicsBox.setSelected(true);
+    TextField argsField = new TextField();
+    argsField.setPromptText("e.g., -cdrom os.iso");
+
+    if (presetName != null) {
+      Properties props = loadAllProperties();
+      execField.setText(props.getProperty(presetName + ".exec", "qemu-system-x86_64"));
+      memField.setText(props.getProperty(presetName + ".memory", ""));
+      cpuField.setText(props.getProperty(presetName + ".cpu", ""));
+      diskField.setText(props.getProperty(presetName + ".disk", ""));
+      sshField.setText(props.getProperty(presetName + ".ssh", ""));
+      graphicsBox.setSelected(Boolean.parseBoolean(props.getProperty(presetName + ".graphics", "true")));
+      argsField.setText(props.getProperty(presetName + ".args", ""));
+    }
+
+    grid.add(new Label("Name:"), 0, 0);
+    grid.add(nameField, 1, 0);
+    grid.add(new Label("Executable:"), 0, 1);
+    grid.add(execField, 1, 1);
+    grid.add(new Label("Memory:"), 0, 2);
+    grid.add(memField, 1, 2);
+    grid.add(new Label("CPU Cores:"), 0, 3);
+    grid.add(cpuField, 1, 3);
+    grid.add(new Label("Disk Image:"), 0, 4);
+    grid.add(diskField, 1, 4);
+    grid.add(new Label("SSH Port:"), 0, 5);
+    grid.add(sshField, 1, 5);
+    grid.add(new Label("Graphics:"), 0, 6);
+    grid.add(graphicsBox, 1, 6);
+    grid.add(new Label("Additional Args:"), 0, 7);
+    grid.add(argsField, 1, 7);
+
+    dialog.getDialogPane().setContent(grid);
+    dialog.getDialogPane().getButtonTypes().addAll(ButtonType.OK, ButtonType.CANCEL);
+
+    // Disable OK button if name is empty
+    Node okButton = dialog.getDialogPane().lookupButton(ButtonType.OK);
+    okButton.setDisable(nameField.getText().trim().isEmpty() || nameField.getText().contains("."));
+    nameField.textProperty().addListener((observable, oldValue, newValue) -> {
+      okButton.setDisable(newValue.trim().isEmpty() || newValue.contains("."));
+    });
+
+    dialog.setResultConverter(dialogButton -> {
+      if (dialogButton == ButtonType.OK) {
+        String newName = nameField.getText().trim();
+        if (!newName.isEmpty()) {
+          if (presetName != null && !presetName.equals(newName)) {
+            deletePreset(presetName);
+          }
+          savePresetValues(newName, execField.getText().trim(), memField.getText().trim(), cpuField.getText().trim(),
+              diskField.getText().trim(),
+              sshField.getText().trim(), graphicsBox.isSelected(), argsField.getText().trim());
+        }
+      }
+      return null;
+    });
+
+    dialog.showAndWait();
+    refreshCards();
   }
 
-  private void savePreset(String name) {
+  private void savePresetValues(String name, String exec, String mem, String cpu, String disk, String ssh,
+      boolean graphics, String args) {
+    Properties properties = loadAllProperties();
+    properties.setProperty(name + ".exec", exec);
+    properties.setProperty(name + ".memory", mem);
+    properties.setProperty(name + ".cpu", cpu);
+    properties.setProperty(name + ".disk", disk);
+    properties.setProperty(name + ".ssh", ssh);
+    properties.setProperty(name + ".graphics", String.valueOf(graphics));
+    properties.setProperty(name + ".args", args);
+    saveAllProperties(properties);
+  }
+
+  private void deletePreset(String name) {
+    Properties properties = loadAllProperties();
+    properties.remove(name + ".exec");
+    properties.remove(name + ".memory");
+    properties.remove(name + ".cpu");
+    properties.remove(name + ".disk");
+    properties.remove(name + ".ssh");
+    properties.remove(name + ".graphics");
+    properties.remove(name + ".args");
+    saveAllProperties(properties);
+  }
+
+  private Properties loadAllProperties() {
     Properties properties = new Properties();
     File presetsFile = new File("qemu_presets.properties");
     if (presetsFile.exists()) {
@@ -205,22 +296,97 @@ public class Main extends Application {
         e.printStackTrace();
       }
     }
+    return properties;
+  }
 
-    properties.setProperty(name + ".memory", memoryField.getText());
-    properties.setProperty(name + ".cpu", cpuField.getText());
-    properties.setProperty(name + ".disk", diskImageField.getText());
-    properties.setProperty(name + ".ssh", sshPortField.getText());
-    properties.setProperty(name + ".graphics", String.valueOf(graphicsCheckBox.isSelected()));
-    properties.setProperty(name + ".args", additionalArgsField.getText());
-
+  private void saveAllProperties(Properties properties) {
     try (FileOutputStream output = new FileOutputStream("qemu_presets.properties")) {
       properties.store(output, null);
-      if (!presetsComboBox.getItems().contains(name)) {
-        presetsComboBox.getItems().add(name);
-      }
-      presetsComboBox.setValue(name);
     } catch (IOException e) {
       e.printStackTrace();
     }
+  }
+
+  private void startQemu(String name, Properties props) {
+    String exec = props.getProperty(name + ".exec", "qemu-system-x86_64");
+    if (exec.isEmpty())
+      exec = "qemu-system-x86_64";
+    String memory = props.getProperty(name + ".memory", "");
+    String cpu = props.getProperty(name + ".cpu", "");
+    String diskImage = props.getProperty(name + ".disk", "");
+    String sshPort = props.getProperty(name + ".ssh", "");
+    boolean useGraphics = Boolean.parseBoolean(props.getProperty(name + ".graphics", "true"));
+    String additionalArgs = props.getProperty(name + ".args", "");
+
+    StringBuilder commandBuilder = new StringBuilder(exec);
+
+    if (!memory.isEmpty())
+      commandBuilder.append(" -m ").append(memory);
+    if (!cpu.isEmpty())
+      commandBuilder.append(" -smp ").append(cpu);
+    if (!diskImage.isEmpty())
+      commandBuilder.append(" -hda ").append(diskImage);
+    if (!sshPort.isEmpty())
+      commandBuilder.append(" -nic user,hostfwd=tcp::").append(sshPort).append("-:22");
+    if (!useGraphics)
+      commandBuilder.append(" -nographic");
+    if (!additionalArgs.isEmpty())
+      commandBuilder.append(" ").append(additionalArgs);
+
+    String command = commandBuilder.toString();
+    System.out.println("Starting QEMU for " + name + " with command: " + command);
+
+    try {
+      ProcessBuilder processBuilder = new ProcessBuilder(command.split(" "));
+      processBuilder.redirectErrorStream(true);
+      Process p = processBuilder.start();
+      activeProcesses.put(name, p);
+
+      // Thread to consume output so the process buffer doesn't fill up and hang
+      new Thread(() -> {
+        try (BufferedReader reader = new BufferedReader(new InputStreamReader(p.getInputStream()))) {
+          String line;
+          while ((line = reader.readLine()) != null) {
+            System.out.println("[QEMU " + name + "] " + line);
+          }
+        } catch (IOException ex) {
+          // Ignore exceptions from closed streams
+        }
+      }).start();
+
+      // Thread to monitor process exit
+      new Thread(() -> {
+        try {
+          p.waitFor();
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+        }
+        Platform.runLater(this::refreshCards);
+      }).start();
+
+    } catch (IOException e) {
+      e.printStackTrace();
+      Alert alert = new Alert(Alert.AlertType.ERROR, "Failed to start QEMU: " + e.getMessage());
+      alert.show();
+    }
+  }
+
+  private void stopQemu(String name) {
+    Process p = activeProcesses.get(name);
+    if (p != null && p.isAlive()) {
+      System.out.println("Stopping QEMU for " + name);
+      p.destroy();
+    }
+  }
+
+  @Override
+  public void stop() throws Exception {
+    // Ensure all processes are destroyed when the application closes
+    for (Process p : activeProcesses.values()) {
+      if (p.isAlive()) {
+        p.destroy();
+      }
+    }
+    super.stop();
   }
 }
